@@ -1,0 +1,6 @@
+key.jks
+*.jks
+android/out/
+laptop/Thunder.exe
+config.json
+*.log

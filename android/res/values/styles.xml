@@ -1,0 +1,1 @@
+<resources><style name="T" parent="@android:style/Theme.Material.NoActionBar.Fullscreen"><item name="android:windowBackground">@color/bg</item></style><color name="bg">#1d0830</color></resources>
