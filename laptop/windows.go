@@ -33,18 +33,6 @@ var (
 	pLock      = user32.NewProc("LockWorkStation")
 )
 
-func setupConsole() {
-	kernel32.NewProc("SetConsoleOutputCP").Call(65001)
-	t, _ := syscall.UTF16PtrFromString("Thunder")
-	kernel32.NewProc("SetConsoleTitleW").Call(uintptr(unsafe.Pointer(t)))
-	// a click in the window must not freeze the program (turns off console "quick edit")
-	h, _ := syscall.GetStdHandle(syscall.STD_INPUT_HANDLE)
-	var mode uint32
-	if syscall.GetConsoleMode(h, &mode) == nil {
-		kernel32.NewProc("SetConsoleMode").Call(uintptr(h), uintptr(mode&^0x40|0x80))
-	}
-}
-
 // ---------------------------------------------------------------- mouse and keyboard (INPUT is 40 bytes on 64-bit Windows)
 type mouseInput struct {
 	kind            uint32
@@ -191,9 +179,9 @@ func indexApps() {
 		var list []app
 		if err == nil && json.Unmarshal(out, &list) == nil {
 			setApps(list)
-			fmt.Println("  Found", len(list), "apps on this laptop.")
+			say("Found", len(list), "apps")
 		} else {
-			fmt.Println("  Could not list the installed apps; websites still open.")
+			say("Could not list the installed apps:", err)
 		}
 		time.Sleep(30 * time.Minute)
 	}
@@ -345,6 +333,7 @@ func sense() {
 		time.Sleep(10 * time.Second)
 		return
 	}
+	dieWithMe(c.Process.Pid)
 	sc := bufio.NewScanner(out)
 	for sc.Scan() {
 		m := map[string]any{}
@@ -362,10 +351,12 @@ func sense() {
 }
 
 func watchMedia() {
+	stopOldHelpers()
 	for {
 		c := script("media.ps1", mediaScript)
 		out, err := c.StdoutPipe()
 		if err == nil && c.Start() == nil {
+			dieWithMe(c.Process.Pid)
 			sc := bufio.NewScanner(out)
 			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 			for sc.Scan() {

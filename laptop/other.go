@@ -18,7 +18,6 @@ func note(a ...any) bool {
 	f.Close()
 	return true
 }
-func setupConsole()                {}
 func moveMouse(x, y int)           { note("move", x, y) }
 func scrollMouse(y int)            { note("scroll", y) }
 func clickMouse(r bool, n int)     { note("click", r, n) }
@@ -47,3 +46,7 @@ func watchMedia() {
 		time.Sleep(500 * time.Millisecond)
 	}
 }
+
+func refreshIcon()    {}
+func alreadyRunning() { fmt.Println("already running") }
+func runIcon(bool)    { fmt.Println(info()); select {} }

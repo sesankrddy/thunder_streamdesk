@@ -38,6 +38,6 @@ while ($true) {
     # covers often arrive a moment after the title
     if ($tries -gt 0 -and $p.Thumbnail) { $o.art = [string](Cover $p.Thumbnail); $tries-- }
   }
-  [Console]::Out.WriteLine(($o | ConvertTo-Json -Compress)); [Console]::Out.Flush()
+  try { [Console]::Out.WriteLine(($o | ConvertTo-Json -Compress)); [Console]::Out.Flush() } catch { exit }
   Start-Sleep -Milliseconds 900
 }

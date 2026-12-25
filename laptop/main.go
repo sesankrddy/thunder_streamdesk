@@ -31,9 +31,67 @@ const (
 type config struct{ Code string }
 
 var (
-	dir string
-	key []byte
+	dir  string
+	key  []byte
+	code string
 )
+
+// say writes a line to the log file (there is no window to print to).
+func say(a ...any) {
+	line := time.Now().Format("2006-01-02 15:04:05 ") + fmt.Sprintln(a...)
+	f := filepath.Join(dir, "log.txt")
+	if st, err := os.Stat(f); err == nil && st.Size() > 200_000 {
+		os.Remove(f)
+	}
+	if o, err := os.OpenFile(f, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		o.WriteString(line)
+		o.Close()
+	}
+}
+
+// useCode makes c the pairing code from now on.
+func useCode(c string) error {
+	k, err := pbkdf2.Key(sha256.New, c, []byte("thunder-v1"), 3000, 32)
+	if err != nil {
+		return err
+	}
+	clientsMu.Lock()
+	code, key = c, k
+	clientsMu.Unlock()
+	return nil
+}
+
+// changeCode makes a new code and disconnects every tab that used the old one.
+func changeCode() {
+	useCode(loadConfig(true).Code)
+	clientsMu.Lock()
+	list := make([]*client, 0, len(clients))
+	for c := range clients {
+		list = append(list, c)
+	}
+	clientsMu.Unlock()
+	for _, c := range list {
+		c.ws.Close()
+	}
+}
+
+// info is what the pairing window shows.
+func info() string {
+	clientsMu.Lock()
+	c, n := code, len(clients)
+	clientsMu.Unlock()
+	away, state := "not set up (install Tailscale on the laptop and the tab)", "No tab connected yet"
+	for _, a := range myAddresses() {
+		if isAway(net.ParseIP(a)) {
+			away = "ready (Tailscale is on)"
+		}
+	}
+	if n > 0 {
+		state = "Tab connected"
+	}
+	return "Pairing code:  " + c[:5] + " " + c[5:] + "\nLaptop address:  " + strings.Join(myAddresses(), "  or  ") +
+		"\nAway from home:  " + away + "\n\n" + state
+}
 
 func newCode() string {
 	b := make([]byte, 10)
@@ -60,7 +118,7 @@ func loadConfig(reset bool) config {
 		c.Code = newCode()
 		raw, _ := json.Marshal(c)
 		if err := os.WriteFile(f, raw, 0o600); err != nil {
-			fmt.Println("  Could not save the pairing code:", err)
+			say("Could not save the pairing code:", err)
 		}
 	}
 	return c
@@ -164,7 +222,7 @@ var upgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 8192, C
 func serve(w http.ResponseWriter, r *http.Request) {
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 	clientsMu.Lock()
-	wait := time.Now().Before(blocked[ip])
+	wait, key := time.Now().Before(blocked[ip]), key
 	clientsMu.Unlock()
 	if wait {
 		http.Error(w, "too many wrong codes, wait a minute", http.StatusTooManyRequests)
@@ -197,7 +255,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		clientsMu.Unlock()
 		ws.WriteJSON(obj{"bad": true})
-		fmt.Println("  A device tried a wrong code:", ip)
+		say("A device tried a wrong code:", ip)
 		return
 	}
 	if ws.WriteJSON(obj{"ok": hexMac(key, "s|"+sn+"|"+hi.Hello)}) != nil {
@@ -208,13 +266,15 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	fails[ip] = 0
 	clients[c] = true
 	clientsMu.Unlock()
-	fmt.Println("  Tab connected:", ip)
+	say("Tab connected:", ip)
+	refreshIcon()
 	defer func() {
 		clientsMu.Lock()
 		delete(clients, c)
 		clientsMu.Unlock()
 		releaseButton()
-		fmt.Println("  Tab disconnected:", ip)
+		say("Tab disconnected:", ip)
+		refreshIcon()
 	}()
 	c.send(obj{"ev": "hi", "name": name, "addrs": myAddresses()})
 	if v, m, ok := getVolume(); ok {
@@ -382,36 +442,17 @@ func myAddresses() []string {
 }
 
 func main() {
-	setupConsole()
-	reset := len(os.Args) > 1 && os.Args[1] == "newcode"
-	c := loadConfig(reset)
-	k, err := pbkdf2.Key(sha256.New, c.Code, []byte("thunder-v1"), 3000, 32)
-	if err != nil {
-		fmt.Println(err)
+	quiet := len(os.Args) > 1 && os.Args[1] == "quiet" // started by Windows at sign-in
+	if err := useCode(loadConfig(false).Code); err != nil {
+		say(err)
 		return
 	}
-	key = k
 	ln, err := net.Listen("tcp4", ":"+strconv.Itoa(port))
 	if err != nil {
-		fmt.Println("\n  Thunder is already running in another window. You can close this one.")
-		time.Sleep(6 * time.Second)
+		alreadyRunning()
 		return
 	}
-	fmt.Println("\n  THUNDER is running. Keep this window open (you can minimise it).")
-	fmt.Println("\n  Pairing code:    " + c.Code[:5] + " " + c.Code[5:])
-	fmt.Println("  Laptop address:  " + strings.Join(myAddresses(), "  or  "))
-	away := false
-	for _, a := range myAddresses() {
-		away = away || isAway(net.ParseIP(a))
-	}
-	if away {
-		fmt.Println("  Away from home:  ready (Tailscale is on)")
-	} else {
-		fmt.Println("  Away from home:  not set up. Install Tailscale on the laptop and the tab.")
-	}
-	fmt.Println("\n  On the tab, open Thunder and type the pairing code once.")
-	fmt.Println("  If Windows asks about the network, allow Private networks only.")
-	fmt.Println()
+	say("Thunder started")
 	go answerFinder()
 	go indexApps()
 	go watchMedia()
@@ -431,5 +472,6 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", serve)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	fmt.Println(srv.Serve(ln))
+	go func() { say(srv.Serve(ln)) }()
+	runIcon(!quiet) // stays here until Quit
 }
